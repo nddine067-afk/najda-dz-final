@@ -15,6 +15,11 @@ class RolePage extends StatefulWidget {
 class _RolePageState extends State<RolePage> {
   bool _loadingClient = false;
 
+  static const Color _primary1 = Color(0xFF5B2EFF);
+  static const Color _primary2 = Color(0xFFA020F0);
+  static const Color _bg = Color(0xFFF8F7FC);
+  
+
   Future<void> _continueAsClient() async {
     setState(() {
       _loadingClient = true;
@@ -36,9 +41,9 @@ class _RolePageState extends State<RolePage> {
     } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Client access failed: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Client access failed: $e')),
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -65,143 +70,259 @@ class _RolePageState extends State<RolePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.grey.shade100,
+      backgroundColor: _bg,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            children: [
-              const Spacer(),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Colors.deepPurple, Colors.purple],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 430,
+                    minHeight: constraints.maxHeight - 36,
                   ),
-                  borderRadius: BorderRadius.circular(28),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.deepPurple.withValues(alpha: 0.18),
-                      blurRadius: 18,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Roadside Assistance',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    SizedBox(height: 10),
-                    Text(
-                      'Get fast towing help or continue as a registered driver.',
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 15,
-                        height: 1.35,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 28),
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: ElevatedButton(
-                  onPressed: _loadingClient ? null : _continueAsClient,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.deepPurple,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                  ),
-                  child: _loadingClient
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              Colors.white,
+                  child: IntrinsicHeight(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const SizedBox(height: 120),
+
+                        // Logo كبير ومندمج مع الخلفية
+                        Image.asset(
+                          'assets/images/najda_wheels.png',
+                          width: 370,
+                          fit: BoxFit.contain,
+                        ),
+
+                        const Spacer(),
+
+                        // زر العميل
+                        SizedBox(
+                          width: 300,
+                          height: 75,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                colors: [_primary1, _primary2],
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: _primary1.withValues(alpha: 0.22),
+                                  blurRadius: 20,
+                                  offset: const Offset(0, 10),
+                                ),
+                              ],
+                            ),
+                            child: ElevatedButton(
+                              onPressed: _loadingClient ? null : _continueAsClient,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.transparent,
+                                disabledBackgroundColor: Colors.transparent,
+                                shadowColor: Colors.transparent,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                              ),
+                              child: _loadingClient
+                                  ? const SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.3,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                          Colors.white,
+                                        ),
+                                      ),
+                                    )
+                                  : const Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          Icons.person_rounded,
+                                          color: Colors.white,
+                                          size: 20,
+                                        ),
+                                        SizedBox(width: 10),
+                                        Text(
+                                          'Continue as Client',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 16.5,
+                                            letterSpacing: 0.1,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                             ),
                           ),
-                        )
-                      : const Text(
-                          'Continue as Client',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 16,
+                        ),
+
+                        const SizedBox(height: 14),
+
+                        // زر السائق
+                        SizedBox(
+                          width: 300,
+                          height: 73,
+                          child: OutlinedButton.icon(
+                            onPressed: _goToDriverLogin,
+                            icon: const Icon(
+                              Icons.local_shipping_outlined,
+                              color: _primary1,
+                              size: 20,
+                            ),
+                            label: const Text(
+                              'Driver Login',
+                              style: TextStyle(
+                                color: _primary1,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 16.2,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              side: BorderSide(
+                                color: _primary1.withValues(alpha: 0.20),
+                                width: 1.4,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                            ),
                           ),
                         ),
+
+                        const SizedBox(height: 14),
+
+                        // زر الدعم
+                        SizedBox(
+                          width: 300,
+                          height: 71,
+                          child: TextButton.icon(
+                            onPressed: _goToSupport,
+                            icon: const Icon(
+                              Icons.support_agent_rounded,
+                              color: _primary1,
+                              size: 20,
+                            ),
+                            label: const Text(
+                              'Technical Support',
+                              style: TextStyle(
+                                color: _primary1,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15.8,
+                              ),
+                            ),
+                            style: TextButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                            ),
+                          ),
+                        ),
+
+                        const SizedBox(height: 26),
+
+                        // بطاقات تعريفية وليست أزرار
+                        const SizedBox(height: 26),
+
+Row(
+  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+  children: const [
+    Expanded(
+      child: _InfoCard(
+        icon: Icons.flash_on_rounded,
+        title: 'Fast Request',
+        subtitle: '',
+      ),
+    ),
+    SizedBox(width: 10),
+    Expanded(
+      child: _InfoCard(
+        icon: Icons.location_on_outlined,
+        title: 'Live Tracking',
+        subtitle: '',
+      ),
+    ),
+    SizedBox(width: 10),
+    Expanded(
+      child: _InfoCard(
+        icon: Icons.verified_user_outlined,
+        title: 'Trusted Drivers',
+        subtitle: '',
+      ),
+    ),
+  ],
+),
+
+                        const SizedBox(height: 10),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: OutlinedButton(
-                  onPressed: _goToDriverLogin,
-                  style: OutlinedButton.styleFrom(
-                    side: BorderSide(
-                      color: Colors.deepPurple.withValues(alpha: 0.30),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                  ),
-                  child: const Text(
-                    'Driver Login',
-                    style: TextStyle(
-                      color: Colors.deepPurple,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              // Support Button
-              SizedBox(
-                width: double.infinity,
-                height: 56,
-                child: OutlinedButton.icon(
-                  onPressed: _goToSupport,
-                  icon: const Icon(
-                    Icons.support_agent,
-                    color: Colors.deepPurple,
-                  ),
-                  label: const Text(
-                    'Technical Support',
-                    style: TextStyle(
-                      color: Colors.deepPurple,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 16,
-                    ),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    side: BorderSide(
-                      color: Colors.deepPurple.withValues(alpha: 0.30),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                  ),
-                ),
-              ),
-              const Spacer(),
-            ],
-          ),
+            );
+          },
         ),
       ),
+    );
+  }
+}
+
+class _InfoCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const _InfoCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  static const Color _primary1 = Color(0xFF5B2EFF);
+  static const Color _titleColor = Color(0xFF2A2A3D);
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Container(
+          width: 52,
+          height: 52,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: _primary1.withValues(alpha: 0.10),
+              width: 1,
+            ),
+          ),
+          child: Icon(
+            icon,
+            color: _primary1,
+            size: 23,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: _titleColor,
+            fontSize: 12.3,
+            fontWeight: FontWeight.w700,
+            height: 1.2,
+          ),
+        ),
+      ],
     );
   }
 }

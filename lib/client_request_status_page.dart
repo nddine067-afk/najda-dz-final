@@ -6,8 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'client_rate_driver_page.dart';
-import 'package:flutter/services.dart'; // ← Add this for Clipboard
+import 'package:flutter/services.dart';
 
 class ClientRequestStatusPage extends StatefulWidget {
   final String requestId;
@@ -35,6 +36,8 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
 
   Timer? _routeThrottle;
   Future<void>? _routeFuture;
+  LatLng? _lastAutoCenteredClient;
+  bool _didAutoCenterClient = false;
 
   bool _isDone(String currentStatus, String step) {
     const order = <String>[
@@ -53,32 +56,7 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
     return order.indexOf(currentStatus) >= order.indexOf(step);
   }
 
-  Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Request Sent':
-        return Colors.deepPurple;
-      case 'Driver Assigned':
-        return Colors.orange;
-      case 'Heading to Client':
-        return Colors.blue;
-      case 'Arrived at Client':
-        return Colors.teal;
-      case 'Vehicle Loaded':
-        return Colors.indigo;
-      case 'Heading to Destination':
-        return Colors.green;
-      case 'Destination Reached': // ← NEW
-        return Colors.lightGreen;
-      case 'Awaiting Payment Confirmation': // ← ADD THIS
-        return Colors.orange;
-      case 'Payment Received': // ← NEW
-        return Colors.greenAccent;
-      case 'Completed':
-        return Colors.grey;
-      default:
-        return Colors.grey;
-    }
-  }
+ 
 
   bool _isLocationClose(LatLng a, LatLng b, {double meters = 10}) {
     return _distance.as(LengthUnit.Meter, a, b) < meters;
@@ -159,6 +137,552 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
     });
   }
 
+
+  Future<void> _callDriver(String phone) async {
+    if (phone.trim().isEmpty) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    final uri = Uri.parse('tel:$phone');
+    final launched = await launchUrl(uri);
+
+    if (!launched) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not open phone dialer')),
+      );
+    }
+  }
+
+
+  Future<void> _copyValue(String value, String message) async {
+    if (value.trim().isEmpty) return;
+    final messenger = ScaffoldMessenger.of(context);
+    await Clipboard.setData(ClipboardData(text: value));
+    if (!mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _syncLiveTracking({
+    required LatLng clientLocation,
+    required LatLng? driverLocation,
+    required LatLng? destinationLocation,
+    required String status,
+  }) {
+    final shouldCenterClient = !_didAutoCenterClient ||
+        _lastAutoCenteredClient == null ||
+        !_isLocationClose(_lastAutoCenteredClient!, clientLocation, meters: 8);
+
+    if (shouldCenterClient) {
+      _didAutoCenterClient = true;
+      _lastAutoCenteredClient = clientLocation;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _mapController.move(clientLocation, 13.6);
+      });
+    }
+
+    if (driverLocation != null) {
+      final target =
+          status == 'Heading to Destination' && destinationLocation != null
+              ? destinationLocation
+              : clientLocation;
+      _maybeLoadRoute(driverLocation, target);
+    } else if (destinationLocation != null &&
+        (status == 'Destination Reached' ||
+            status == 'Awaiting Payment Confirmation' ||
+            status == 'Payment Received' ||
+            status == 'Completed')) {
+      _maybeLoadRoute(clientLocation, destinationLocation);
+    }
+  }
+
+  Widget _driverInfoTile({
+    required IconData icon,
+    required String title,
+    required String value,
+    Widget? trailing,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: Colors.deepPurple, size: 20),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: Colors.grey.shade600,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.black87,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (trailing != null) ...[trailing],
+        ],
+      ),
+    );
+  }
+
+
+  Widget _buildAssignedDriverCard({
+    required String status,
+    required String clientName,
+    required String problem,
+    required String pickupAddress,
+    required String destinationAddress,
+    required String driverName,
+    required String driverEmail,
+    required String driverPhone,
+    required String driverCcp,
+    String driverTruckType = '',
+    String driverVehicleNumber = '',
+  }) {
+    final normalizedClient = clientName.trim();
+    final normalizedProblem = problem.trim().isEmpty
+        ? 'Roadside assistance request'
+        : problem.trim();
+    final normalizedDriverName = driverName.trim();
+    final normalizedDriverEmail =
+        driverEmail.trim() == 'No email provided' ? '' : driverEmail.trim();
+    final normalizedDriverPhone = driverPhone.trim();
+    final normalizedCcp = driverCcp.trim();
+    final normalizedTruckType = driverTruckType.trim();
+    final normalizedVehicleNumber = driverVehicleNumber.trim();
+
+    final hasDriver = status != 'Request Sent' && normalizedDriverName.isNotEmpty;
+
+    final phaseText = status == 'Completed'
+        ? 'Service completed successfully'
+        : status == 'Awaiting Payment Confirmation'
+            ? 'Waiting for payment confirmation'
+            : status == 'Destination Reached'
+                ? 'Driver reached the destination'
+                : status == 'Heading to Destination'
+                    ? 'Heading to destination'
+                    : status == 'Heading to Client'
+                        ? 'Your driver is on the way'
+                        : status == 'Driver Assigned'
+                            ? 'Driver assigned successfully'
+                            : 'We are matching your request';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF5A2DFF), Color(0xFFC225FF)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(28),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.deepPurple.withValues(alpha: 0.20),
+            blurRadius: 22,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        status,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.12),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.timelapse_rounded,
+                            color: Colors.white,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              phaseText,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: const Icon(
+                  Icons.local_shipping_rounded,
+                  color: Colors.white,
+                  size: 26,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (normalizedClient.isNotEmpty)
+            Text(
+              normalizedClient,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          const SizedBox(height: 4),
+          Text(
+            normalizedProblem,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              height: 1.15,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.16),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.person_rounded,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        hasDriver ? 'Assigned Driver' : 'Driver Information',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        hasDriver ? normalizedDriverName : 'Waiting for assignment',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      if (normalizedDriverPhone.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          normalizedDriverPhone,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          _topInfoRow(Icons.location_on_outlined, pickupAddress),
+          const SizedBox(height: 10),
+          _topInfoRow(Icons.flag_outlined, destinationAddress),
+          if (hasDriver) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (normalizedDriverPhone.isNotEmpty)
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => _callDriver(normalizedDriverPhone),
+                      borderRadius: BorderRadius.circular(16),
+                      child: Ink(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.call_rounded,
+                              color: Colors.green.shade700,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Call Driver',
+                              style: TextStyle(
+                                color: Colors.green.shade700,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (normalizedDriverPhone.isNotEmpty &&
+                    (normalizedDriverEmail.isNotEmpty ||
+                        normalizedCcp.isNotEmpty ||
+                        normalizedTruckType.isNotEmpty ||
+                        normalizedVehicleNumber.isNotEmpty))
+                  const SizedBox(width: 10),
+                if (normalizedDriverEmail.isNotEmpty ||
+                    normalizedCcp.isNotEmpty ||
+                    normalizedTruckType.isNotEmpty ||
+                    normalizedVehicleNumber.isNotEmpty)
+                  Expanded(
+                    child: InkWell(
+                      onTap: () {
+                        showModalBottomSheet(
+                          context: context,
+                          isScrollControlled: true,
+                          backgroundColor: Colors.transparent,
+                          builder: (_) {
+                            return Container(
+                              padding: const EdgeInsets.fromLTRB(
+                                18,
+                                18,
+                                18,
+                                24,
+                              ),
+                              decoration: const BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.vertical(
+                                  top: Radius.circular(28),
+                                ),
+                              ),
+                              child: SafeArea(
+                                top: false,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    Center(
+                                      child: Container(
+                                        width: 44,
+                                        height: 5,
+                                        decoration: BoxDecoration(
+                                          color: Colors.grey.shade300,
+                                          borderRadius: BorderRadius.circular(
+                                            999,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 18),
+                                    const Text(
+                                      'Driver Details',
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                    if (normalizedDriverPhone.isNotEmpty)
+                                      _driverInfoTile(
+                                        icon: Icons.phone_outlined,
+                                        title: 'Phone Number',
+                                        value: normalizedDriverPhone,
+                                        trailing: IconButton(
+                                          icon: const Icon(
+                                            Icons.call,
+                                            color: Colors.green,
+                                          ),
+                                          onPressed: () => _callDriver(
+                                            normalizedDriverPhone,
+                                          ),
+                                        ),
+                                      ),
+                                    if (normalizedDriverEmail.isNotEmpty)
+                                      _driverInfoTile(
+                                        icon: Icons.email_outlined,
+                                        title: 'Email Address',
+                                        value: normalizedDriverEmail,
+                                        trailing: IconButton(
+                                          icon: const Icon(
+                                            Icons.copy,
+                                            color: Colors.deepPurple,
+                                          ),
+                                          onPressed: () => _copyValue(
+                                            normalizedDriverEmail,
+                                            'Email copied!',
+                                          ),
+                                        ),
+                                      ),
+                                    if (normalizedTruckType.isNotEmpty)
+                                      _driverInfoTile(
+                                        icon: Icons.local_shipping_outlined,
+                                        title: 'Truck Type',
+                                        value: normalizedTruckType,
+                                      ),
+                                    if (normalizedVehicleNumber.isNotEmpty)
+                                      _driverInfoTile(
+                                        icon: Icons.pin_outlined,
+                                        title: 'Vehicle Number',
+                                        value: normalizedVehicleNumber,
+                                      ),
+                                    if (normalizedCcp.isNotEmpty)
+                                      _driverInfoTile(
+                                        icon: Icons.account_balance_wallet_outlined,
+                                        title: 'CCP Number',
+                                        value: normalizedCcp,
+                                        trailing: IconButton(
+                                          icon: const Icon(
+                                            Icons.copy,
+                                            color: Colors.deepPurple,
+                                          ),
+                                          onPressed: () => _copyValue(
+                                            normalizedCcp,
+                                            'CCP copied!',
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        );
+                      },
+                      borderRadius: BorderRadius.circular(16),
+                      child: Ink(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.10),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                            SizedBox(width: 8),
+                            Text(
+                              'More Details',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _routeThrottle?.cancel();
@@ -194,6 +718,7 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
       _mapController.camera.zoom - 1,
     );
   }
+
 
   Widget _routeInfoCard() {
     if (_routeDistanceKm == null && _routeDurationMin == null) {
@@ -342,6 +867,47 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
       ),
     );
   }
+// 👇 هنا تحط الدالة
+Future<void> _deleteRequest() async {
+  final confirm = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Cancel Request'),
+      content: const Text(
+        'Are you sure you want to cancel this request?\nThis action cannot be undone.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('No'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Yes, Cancel'),
+        ),
+      ],
+    ),
+  );
+
+  if (confirm == true) {
+    await FirebaseFirestore.instance
+        .collection('requests')
+        .doc(widget.requestId)
+        .delete();
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Request cancelled successfully'),
+        backgroundColor: Colors.red,
+      ),
+    );
+
+    Navigator.pop(context);
+  }
+}
 
   @override
   Widget build(BuildContext context) {
@@ -402,9 +968,17 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
           final driverId = data['driverId'] as String?;
           final driverName = data['driverName'] as String? ?? 'Driver';
           final paymentMethod = data['paymentMethod'] as String?;
-          final driverCcp = data['driverCcp'] as String?;
+          final driverCcp = data['driverCcp'] as String? ?? '';
           final driverEmail =
               (data['driverEmail'] as String?) ?? 'No email provided';
+          final driverPhone = (data['driverPhone'] as String?) ?? '';
+          final driverTruckType = (data['driverTruckType'] as String?) ??
+              (data['truckType'] as String?) ??
+              '';
+          final driverVehicleNumber =
+              (data['driverVehicleNumber'] as String?) ??
+              (data['vehicleNumber'] as String?) ??
+              '';
 
           // Rest of your code...
 
@@ -433,98 +1007,43 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
           final destinationAddress =
               (data['destinationAddress'] as String?) ?? 'No destination';
 
-          final clientLocation = LatLng(latitude, longitude);
-          final driverLocation = (driverLat != null && driverLng != null)
+          final LatLng clientLocation = LatLng(latitude, longitude);
+          final LatLng? driverLocation = (driverLat != null && driverLng != null)
               ? LatLng(driverLat, driverLng)
               : null;
-          final destinationLocation =
+          final LatLng? destinationLocation =
               (destinationLat != null && destinationLng != null)
               ? LatLng(destinationLat, destinationLng)
               : null;
-          if (driverLocation != null) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (status == 'Heading to Destination' &&
-                  destinationLocation != null) {
-                _maybeLoadRoute(driverLocation, destinationLocation);
-              } else {
-                _maybeLoadRoute(driverLocation, clientLocation);
-              }
-            });
-          }
+          _syncLiveTracking(
+            clientLocation: clientLocation,
+            driverLocation: driverLocation,
+            destinationLocation: destinationLocation,
+            status: status,
+          );
 
           return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             child: Column(
               children: [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Colors.deepPurple, Colors.purple],
-                    ),
-                    borderRadius: BorderRadius.circular(24),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.deepPurple.withValues(alpha: 0.18),
-                        blurRadius: 18,
-                        offset: const Offset(0, 8),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        (data['fullName'] as String?) ?? '',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        (data['problem'] as String?) ?? '',
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 16,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _getStatusColor(
-                            status,
-                          ).withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(30),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.12),
-                          ),
-                        ),
-                        child: Text(
-                          status,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      _topInfoRow(Icons.location_on, address),
-                      const SizedBox(height: 10),
-                      _topInfoRow(Icons.flag, destinationAddress),
-                    ],
-                  ),
+                _buildAssignedDriverCard(
+                  status: status,
+                  clientName: (data['fullName'] as String?) ?? '',
+                  problem: (data['problem'] as String?) ?? '',
+                  pickupAddress: address,
+                  destinationAddress: destinationAddress,
+                  driverName: driverName,
+                  driverEmail: driverEmail,
+                  driverPhone: driverPhone,
+                  driverCcp: driverCcp,
+                  driverTruckType: driverTruckType,
+                  driverVehicleNumber: driverVehicleNumber,
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 18),
 
                 Container(
-                  height: 300,
+                  height: 320,
                   width: double.infinity,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(24),
@@ -657,7 +1176,22 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
                 ),
 
                 const SizedBox(height: 16),
-                _routeInfoCard(),
+
+// ✅ زر حذف الطلب قبل قبول أي Driver
+if (status == 'Request Sent')
+  Align(
+    alignment: Alignment.centerRight,
+    child: IconButton(
+      icon: const Icon(
+        Icons.delete_outline,
+        color: Colors.red,
+        size: 30,
+      ),
+      onPressed: _deleteRequest,
+    ),
+  ),
+
+_routeInfoCard(),
                 const SizedBox(height: 16),
                 if (status != 'Completed')
                   Container(
@@ -759,7 +1293,7 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
                                           ),
                                           const SizedBox(height: 4),
                                           Text(
-                                            driverCcp ?? 'No CCP provided',
+                                            driverCcp.isNotEmpty ? driverCcp : 'No CCP provided',
                                             style: const TextStyle(
                                               fontSize: 16,
                                               fontWeight: FontWeight.bold,
@@ -774,20 +1308,11 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
                                         color: Colors.deepPurple,
                                       ),
                                       onPressed: () async {
-                                        if (driverCcp != null) {
-                                          await Clipboard.setData(
-                                            ClipboardData(text: driverCcp),
+                                        if (driverCcp.isNotEmpty) {
+                                          await _copyValue(
+                                            driverCcp,
+                                            'CCP copied!',
                                           );
-                                          if (mounted) {
-                                            ScaffoldMessenger.of(
-                                              context,
-                                            ).showSnackBar(
-                                              const SnackBar(
-                                                content: Text('CCP copied!'),
-                                                duration: Duration(seconds: 2),
-                                              ),
-                                            );
-                                          }
                                         }
                                       },
                                     ),
@@ -828,19 +1353,10 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
                                         color: Colors.deepPurple,
                                       ),
                                       onPressed: () async {
-                                        await Clipboard.setData(
-                                          ClipboardData(text: driverEmail),
+                                        await _copyValue(
+                                          driverEmail,
+                                          'Email copied!',
                                         );
-                                        if (mounted) {
-                                          ScaffoldMessenger.of(
-                                            context,
-                                          ).showSnackBar(
-                                            const SnackBar(
-                                              content: Text('Email copied!'),
-                                              duration: Duration(seconds: 2),
-                                            ),
-                                          );
-                                        }
                                       },
                                     ),
                                   ],
@@ -889,7 +1405,8 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
                                 ),
                               );
 
-                              if (confirmed == true && mounted) {
+                              if (confirmed == true) {
+                                
                                 await FirebaseFirestore.instance
                                     .collection('requests')
                                     .doc(widget.requestId)
@@ -898,8 +1415,11 @@ class _ClientRequestStatusPageState extends State<ClientRequestStatusPage> {
                                       'clientPaymentConfirmedAt':
                                           FieldValue.serverTimestamp(),
                                     });
+                                if (!context.mounted) return;
+                                final messenger =
+                                    ScaffoldMessenger.of(context);
 
-                                ScaffoldMessenger.of(context).showSnackBar(
+                                messenger.showSnackBar(
                                   const SnackBar(
                                     content: Text(
                                       'Payment confirmed! Waiting for driver to verify receipt.',

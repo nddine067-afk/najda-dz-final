@@ -799,16 +799,20 @@ class _DriverHomePageState extends State<DriverHomePage> {
           final driverData = driverDoc.data();
 
           final driverName =
-              (driverData?['fullName'] as String?)?.trim() ?? 'Driver';
+    (driverData?['fullName'] as String?)?.trim() ?? 'Driver';
 
-          final driverEmail = (driverData?['email'] as String?)?.trim() ?? '';
+final driverEmail = (driverData?['email'] as String?)?.trim() ?? '';
+final driverPhone = (driverData?['phone'] as String?)?.trim() ?? '';
+final driverTruckType = (driverData?['truckType'] as String?)?.trim() ?? '';
 
-          transaction.update(requestRef, {
-            'status': 'Driver Assigned',
-            'driverId': currentDriverId,
-            'driverName': driverName.isEmpty ? 'Driver' : driverName,
-            'driverEmail': driverEmail,
-          });
+transaction.update(requestRef, {
+  'status': 'Driver Assigned',
+  'driverId': currentDriverId,
+  'driverName': driverName.isEmpty ? 'Driver' : driverName,
+  'driverEmail': driverEmail,
+  'driverPhone': driverPhone,
+  'driverTruckType': driverTruckType,
+});
         }
       });
 
